@@ -341,7 +341,7 @@ class CustomerPurchaseUiTests(unittest.TestCase):
         self.assertEqual(self.badge().cget("text"), "75")
         rows = self.app._rows()
         self.assertEqual(rows, [sized_row])
-        self.assertEqual(set(rows[0]), set(ROW_COLUMNS))
+        self.assertEqual(set(rows[0]), set(ROW_COLUMNS) - {"medida"})
         self.assertNotIn("75", self.app._client_messages_text())
         if Workbook is None:
             self.skipTest("openpyxl não está instalado")

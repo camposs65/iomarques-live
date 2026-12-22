@@ -3,6 +3,7 @@ import math
 import os
 import queue
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ import ctypes
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from itertools import zip_longest
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from ctypes import wintypes
@@ -46,27 +48,33 @@ except ImportError:
 from roguelike_game import RogueBrechoGame
 
 
-APP_VERSION = "1.9.9"
+APP_VERSION = "1.10.0"
 
-COLUMNS = ("valor", "codigo", "tamanho", "cliente", "suplente")
+COLUMNS = ("valor", "codigo", "tamanho", "medida", "cliente", "suplente")
 ROW_COLUMNS = (*COLUMNS, "tempo")
 HEADERS = {
     "valor": "Valor",
     "codigo": "Código",
     "tamanho": "Tamanho",
+    "medida": "Medida",
     "cliente": "Cliente",
     "suplente": "Suplente",
     "tempo": "Tempo",
 }
-COLUMN_WIDTHS = (118, 106, 108, 202, 202)
-TABLE_COLUMN_WEIGHTS = (0, 1, 1, 0, 2, 2)
+COLUMN_WIDTHS = (112, 98, 108, 124, 196, 182)
+TABLE_COLUMN_WEIGHTS = (0, 1, 1, 0, 1, 2, 2)
 INDEX_COLUMN_WIDTH = 68
 MAX_SIZE_LENGTH = 100
 SIZE_ROW_FORMAT = 2
+LEGACY_MEASUREMENT = re.compile(
+    r"(?:^|\s)(\d{2,}(?:[,.]\d+)?\s*(?:cos|cós|bus|busto|lar|larg|largura|l))$", re.IGNORECASE
+)
 
 VALUE_COL = COLUMNS.index("valor")
 CODE_COL = COLUMNS.index("codigo")
 SIZE_COL = COLUMNS.index("tamanho")
+MEASURE_COL = COLUMNS.index("medida")
+SIZE_COLS = (SIZE_COL, MEASURE_COL)
 CLIENT_COL = COLUMNS.index("cliente")
 SUPLENTE_COL = COLUMNS.index("suplente")
 TIME_COL = ROW_COLUMNS.index("tempo")
@@ -119,6 +127,26 @@ COLORS = {
 }
 
 
+def split_piece_size(value):
+    """Interpreta também anotações antigas como '36/40 112 busto'."""
+    text = value.strip()
+    if "|" in text:
+        size, measurement = text.split("|", 1)
+        return size.strip(), measurement.strip()
+    match = LEGACY_MEASUREMENT.search(text)
+    if match:
+        return text[:match.start()].strip(), match.group(1)
+    return text, ""
+
+
+def join_piece_size(size, measurement):
+    """O formato 2 do Supabase guarda os dois campos em uma string de até 100 caracteres."""
+    if not measurement:
+        # Um tamanho como 42L, sem medida, também pode parecer uma anotação antiga.
+        return f"{size} |" if LEGACY_MEASUREMENT.search(size) else size
+    return f"{size} | {measurement}" if size else f"| {measurement}"
+
+
 def find_message_automation_app(app_dir, user_home):
     """Locate the optional companion app without depending on the checkout location."""
     app_dir = Path(app_dir)
@@ -156,7 +184,7 @@ class LiveSalesApp(tk.Tk):
         self.minsize(960, 580)
 
         self.row_vars = []
-        self.validate_size = (self.register(lambda value: len(value) <= MAX_SIZE_LENGTH), "%P")
+        self.loaded_sizes = {}
         self.index_frames = []
         self.index_labels = []
         self.time_check_vars = []
@@ -714,7 +742,8 @@ class LiveSalesApp(tk.Tk):
         size_available = self._size_column_available()
         for entries in self.cell_entries:
             for col, entry in enumerate(entries):
-                entry.configure(state="normal" if editable and (col != SIZE_COL or size_available) else "disabled")
+                enabled = editable and (col not in SIZE_COLS or size_available)
+                entry.configure(state="normal" if enabled else "disabled")
         if "size_notice" in self.__dict__:
             if editable and not size_available:
                 self.size_notice.pack(side="right", before=self.size_header_label, padx=(0, 2), pady=6)
@@ -731,6 +760,16 @@ class LiveSalesApp(tk.Tk):
 
     def _size_column_available(self):
         return getattr(self.sync_manager, "tamanho_pecas_disponivel", False) is True
+
+    def _validate_piece_size(self, row, col, proposed, reason):
+        if reason == "forced":  # A restauração atualiza as duas células em sequência.
+            return True
+        if "|" in proposed:
+            return False
+        variables = self.row_vars[row]
+        size = proposed if col == SIZE_COL else variables[SIZE_COL].get()
+        measurement = proposed if col == MEASURE_COL else variables[MEASURE_COL].get()
+        return len(join_piece_size(size.strip(), measurement.strip())) <= MAX_SIZE_LENGTH
 
     def _open_size_sync_if_blocked(self, event):
         if str(event.widget.cget("state")) == "disabled" and not self._size_column_available():
@@ -834,6 +873,7 @@ class LiveSalesApp(tk.Tk):
 
     def _reset_sheet_widgets(self):
         self._hide_customer_count_hint()
+        self.loaded_sizes.clear()
         for child in self.body_frame.winfo_children():
             child.destroy()
         for name in ("row_vars", "index_frames", "index_labels", "time_check_vars",
@@ -888,7 +928,7 @@ class LiveSalesApp(tk.Tk):
             "pendentes ficam protegidas neste computador até o banco confirmar."
         )
         if self.sync_manager and self.sync_manager.ready and not self._size_column_available():
-            description += ("\n\nTamanho: falta confirmar a atualização do banco. "
+            description += ("\n\nTamanho e Medida: falta confirmar a atualização do banco. "
                             "Depois de aplicar o SQL, use Sincronizar agora.")
         tk.Label(
             body,
@@ -2241,7 +2281,7 @@ class LiveSalesApp(tk.Tk):
 
     def _visual_column_order(self):
         if self.live_running:
-            return (SIZE_COL, VALUE_COL, CODE_COL, CLIENT_COL, SUPLENTE_COL)
+            return (SIZE_COL, MEASURE_COL, VALUE_COL, CODE_COL, CLIENT_COL, SUPLENTE_COL)
         return tuple(range(len(COLUMNS)))
 
     def _table_grid_column(self, col):
@@ -2618,8 +2658,11 @@ class LiveSalesApp(tk.Tk):
             entry.pack(side="left", fill="both", expand=True, padx=(10, 4), pady=7)
             self._fix_sheet_cell_height(cell, entry.winfo_reqheight() + 14)
 
-            if col == SIZE_COL:
-                entry.configure(validate="key", validatecommand=self.validate_size,
+            if col in SIZE_COLS:
+                validate = entry.register(
+                    lambda value, reason, r=row_index, c=col: self._validate_piece_size(r, c, value, reason)
+                )
+                entry.configure(validate="key", validatecommand=(validate, "%P", "%V"),
                                 state="normal" if self._size_column_available() else "disabled")
                 entry.bind("<Button-1>", self._open_size_sync_if_blocked)
 
@@ -2792,7 +2835,7 @@ class LiveSalesApp(tk.Tk):
                 target_row = max(0, target_row + direction)
                 position %= len(columns)
             target_col = columns[position]
-            if target_col != SIZE_COL or self._size_column_available():
+            if target_col not in SIZE_COLS or self._size_column_available():
                 return self._focus_cell(target_row, target_col)
 
     def _move_focus(self, row, col, row_delta, col_delta):
@@ -3007,14 +3050,27 @@ class LiveSalesApp(tk.Tk):
         rows = []
         for row_vars in self.row_vars:
             row = {column: row_vars[col].get().strip() for col, column in enumerate(ROW_COLUMNS)}
-            if not row["tamanho"]:
-                del row["tamanho"]
+            for field in ("tamanho", "medida"):
+                if not row[field]:
+                    del row[field]
             if include_empty or any(row.values()):
                 rows.append(row)
         return rows
 
     def _sheet_rows_fields(self):
-        rows = self._rows()
+        rows = []
+        for index, row in enumerate(self._rows(include_empty=True)):
+            if not any(row.values()):
+                continue
+            size = row.get("tamanho", "")
+            measurement = row.pop("medida", "")
+            original = self.loaded_sizes.get(index)
+            # Alterar outra coluna não deve reescrever anotações de uma live antiga.
+            if original is not None and split_piece_size(original) == (size, measurement):
+                row["tamanho"] = original
+            elif size or measurement:
+                row["tamanho"] = join_piece_size(size, measurement)
+            rows.append(row)
         fields = {"rows": rows}
         if self.__dict__.get("sheet_size_format", False) or any(row.get("tamanho") for row in rows):
             fields["formato_linhas"] = SIZE_ROW_FORMAT
@@ -3216,12 +3272,17 @@ class LiveSalesApp(tk.Tk):
         for row in rows:
             values = [self._saved_row_value(row, col) for col in ROW_COLUMNS]
             values[VALUE_COL] = self._format_money_input(values[VALUE_COL])
+            if "tamanho" in row:
+                self.loaded_sizes[len(self.row_vars)] = row["tamanho"]
             self._add_row(values)
 
         self._ensure_blank_row()
         return True
 
     def _saved_row_value(self, row, column):
+        if column in ("tamanho", "medida"):
+            size, measurement = split_piece_size(row.get("tamanho", ""))
+            return size if column == "tamanho" else measurement
         if column == "suplente":
             values = []
             for key in ("suplente", "suplente1", "suplente2"):
@@ -3920,7 +3981,8 @@ class LiveSalesApp(tk.Tk):
         tree.pack(fill="both", expand=True, padx=18, pady=18)
 
         headings = {"peca": "Peça", **HEADERS}
-        widths = {"peca": 65, "valor": 120, "codigo": 110, "tamanho": 100, "cliente": 230, "suplente": 220}
+        widths = {"peca": 60, "valor": 110, "codigo": 90, "tamanho": 105, "medida": 135,
+                  "cliente": 220, "suplente": 210}
         for column in columns:
             tree.heading(column, text=headings[column])
             tree.column(column, width=widths.get(column, 130), anchor="w")
@@ -4097,6 +4159,7 @@ class LiveSalesApp(tk.Tk):
                 {
                     "codigo": row["codigo"],
                     "tamanho": row.get("tamanho", ""),
+                    "medida": row.get("medida", ""),
                     "tempo": row["tempo"],
                     "valor_texto": row["valor"],
                     "valor": valor,
@@ -4140,11 +4203,15 @@ class LiveSalesApp(tk.Tk):
                 codigo = item["codigo"] or "sem código"
                 tamanho = item.get("tamanho", "")
                 tamanho_texto = f" - Tam. {tamanho}" if tamanho else ""
+                medida = item.get("medida", "")
+                medida_texto = f" - {medida}" if medida else ""
                 tempo = item["tempo"] or "-"
                 valor = self._format_money(item["valor"])
                 suplente = sale_customer_name(item.get("suplente"))
                 suplente_text = f"   sup: {suplente}" if suplente else ""
-                item_lines.append(f"{CHECKBOX_TEXT} {codigo}{tamanho_texto} - {tempo} - {valor}{suplente_text}")
+                item_lines.append(
+                    f"{CHECKBOX_TEXT} {codigo}{tamanho_texto}{medida_texto} - {tempo} - {valor}{suplente_text}"
+                )
             sections.append(
                 {
                     "cliente": cliente,
@@ -4726,7 +4793,7 @@ class LiveSalesApp(tk.Tk):
             sales.append([index] + [row.get(col, "") for col in ROW_COLUMNS])
 
         summary_sheet = wb.create_sheet("Resumo por cliente")
-        summary_sheet.append(["Peça", "Cliente", "Código", "Tamanho", "Tempo", "Valor", "Total da cliente"])
+        summary_sheet.append(["Peça", "Cliente", "Código", "Tamanho", "Medida", "Tempo", "Valor", "Total da cliente"])
         summary = self._summary()
         stats = self._current_live_stats()
         piece_index = 1
@@ -4740,6 +4807,7 @@ class LiveSalesApp(tk.Tk):
                         cliente if first_row else "",
                         item["codigo"],
                         item["tamanho"],
+                        item["medida"],
                         item["tempo"],
                         float(item["valor"]),
                         float(subtotal) if first_row else "",
@@ -4748,10 +4816,10 @@ class LiveSalesApp(tk.Tk):
                 piece_index += 1
                 first_row = False
         summary_sheet.append([])
-        summary_sheet.append(["", "TOTAL GERAL", "", "", "", "", float(stats["total"])])
+        summary_sheet.append(["", "TOTAL GERAL", "", "", "", "", "", float(stats["total"])])
 
         alternates_sheet = wb.create_sheet("Suplentes")
-        alternates_sheet.append(["Peça", "Suplente", "Código", "Tamanho", "Tempo", "Valor", "Cliente titular"])
+        alternates_sheet.append(["Peça", "Suplente", "Código", "Tamanho", "Medida", "Tempo", "Valor", "Cliente titular"])
         for index, row in enumerate((row for row in rows if row["suplente"].strip()), start=1):
             alternates_sheet.append(
                 [
@@ -4759,6 +4827,7 @@ class LiveSalesApp(tk.Tk):
                     row["suplente"],
                     row["codigo"],
                     row.get("tamanho", ""),
+                    row.get("medida", ""),
                     row["tempo"],
                     float(self._parse_money(row["valor"])),
                     sale_customer_name(row["cliente"]),
@@ -4835,7 +4904,7 @@ class LiveSalesApp(tk.Tk):
                     cell.font = text_font
 
             for column_cells in sheet.columns:
-                if column_cells[0].value == HEADERS["tamanho"]:
+                if column_cells[0].value in (HEADERS["tamanho"], HEADERS["medida"]):
                     for cell in column_cells[1:]:
                         if isinstance(cell.value, str):
                             cell.data_type = "s"
@@ -4854,11 +4923,11 @@ class LiveSalesApp(tk.Tk):
                     sheets[0].cell(row=row, column=col).fill = sold_fill
 
         for row in range(2, sheets[1].max_row + 1):
-            sheets[1].cell(row=row, column=6).number_format = '"R$" #,##0.00'
             sheets[1].cell(row=row, column=7).number_format = '"R$" #,##0.00'
+            sheets[1].cell(row=row, column=8).number_format = '"R$" #,##0.00'
 
         for row in range(2, sheets[2].max_row + 1):
-            sheets[2].cell(row=row, column=6).number_format = '"R$" #,##0.00'
+            sheets[2].cell(row=row, column=7).number_format = '"R$" #,##0.00'
 
     def print_sheet(self, show_success=True, show_empty=True):
         self._finish_active_cell()
@@ -4913,6 +4982,7 @@ class LiveSalesApp(tk.Tk):
             "valor": 11,
             "codigo": 8,
             "tamanho": 20,
+            "medida": 14,
             "cliente": 11 if unsold else 20,
             "suplente": 16,
             "tempo": 8,
@@ -4937,11 +5007,14 @@ class LiveSalesApp(tk.Tk):
         for index, row in enumerate(rows, start=1):
             size_lines = textwrap.wrap(row.get("tamanho", ""), width=widths["tamanho"],
                                        break_on_hyphens=False) or [""]
-            first_line = {**row, "tamanho": size_lines[0]}
+            measurement_lines = textwrap.wrap(row.get("medida", ""), width=widths["medida"],
+                                              break_on_hyphens=False) or [""]
+            first_line = {**row, "tamanho": size_lines[0], "medida": measurement_lines[0]}
             lines.append(" ".join((cell(CHECKBOX_TEXT, widths["check"]),
                                    cell(row.get("peca", index), widths["peca"], "right"),
                                    *(cell(first_line.get(col, ""), widths[col]) for col in columns))))
-            lines.extend(size_indent + part for part in size_lines[1:])
+            for size, measurement in zip_longest(size_lines[1:], measurement_lines[1:], fillvalue=""):
+                lines.append(f"{size_indent}{size.ljust(widths['tamanho'])} {measurement}".rstrip())
         return "\n".join(lines) + "\n"
 
     def _send_text_to_printer(self, text, title):
@@ -5219,7 +5292,7 @@ class LiveSalesApp(tk.Tk):
                 cell.font = text_font
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
 
-        widths = [7, 12, 11, 22, 18, 12]
+        widths = [7, 12, 11, 16, 18, 18, 12]
         for column_index, width in enumerate(widths, start=1):
             sheet.column_dimensions[get_column_letter(column_index)].width = width
 
