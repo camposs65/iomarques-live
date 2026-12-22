@@ -5,7 +5,9 @@ from tkinter import ttk
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from app import CLIENT_COL, CODE_COL, COLUMNS, ROW_COLUMNS, SIZE_COL, SUPLENTE_COL, TIME_COL, VALUE_COL, LiveSalesApp
+from app import (
+    CLIENT_COL, CODE_COL, COLUMNS, MEASURE_COL, ROW_COLUMNS, SIZE_COL, SUPLENTE_COL, TIME_COL, VALUE_COL, LiveSalesApp,
+)
 from supabase_sync import prepare_live_payload
 
 
@@ -113,10 +115,11 @@ class CloudUiTests(unittest.TestCase):
         self.assertEqual(self.store.saved[-1][0]["rows"][0]["cliente"], "cliente de teste")
 
     def test_size_column_is_visible_but_does_not_change_legacy_sync(self):
-        self.assertEqual(COLUMNS, ("valor", "codigo", "tamanho", "cliente", "suplente"))
+        self.assertEqual(COLUMNS, ("valor", "codigo", "tamanho", "medida", "cliente", "suplente"))
         self.assertEqual(len(self.app.cell_entries[0]), len(COLUMNS))
         self.assertFalse(self.app._cell_exists(0, TIME_COL))
         self.assertEqual(self.app.cell_entries[0][SIZE_COL].cget("state"), "disabled")
+        self.assertEqual(self.app.cell_entries[0][MEASURE_COL].cget("state"), "disabled")
         self.assertEqual(self.app.size_notice.winfo_manager(), "pack")
         self.assertEqual(self.app.cell_entries[0][CODE_COL].cget("state"), "normal")
         event = SimpleNamespace(widget=self.app.cell_entries[0][SIZE_COL])
@@ -143,8 +146,10 @@ class CloudUiTests(unittest.TestCase):
         with patch.object(self.app, "_focus_cell") as focus:
             self.app._move_focus_right(0, CODE_COL)
             self.app._move_focus_right(0, SIZE_COL)
+            self.app._move_focus_right(0, MEASURE_COL)
             self.app._move_focus_right(0, SUPLENTE_COL)
-            self.assertEqual([call.args for call in focus.call_args_list], [(0, SIZE_COL), (0, CLIENT_COL), (1, 0)])
+            self.assertEqual([call.args for call in focus.call_args_list],
+                             [(0, SIZE_COL), (0, MEASURE_COL), (0, CLIENT_COL), (1, 0)])
         self.assertEqual(len(self.store.saved), 1)
 
     def test_header_and_sheet_keep_identical_column_edges_when_resized_and_filtered(self):
@@ -181,7 +186,7 @@ class CloudUiTests(unittest.TestCase):
         self.app._apply_filters()
         self.assertEqual(self.app._visual_column_order(), tuple(range(len(COLUMNS))))
         self.app.start_live()
-        order = (SIZE_COL, VALUE_COL, CODE_COL, CLIENT_COL, SUPLENTE_COL)
+        order = (SIZE_COL, MEASURE_COL, VALUE_COL, CODE_COL, CLIENT_COL, SUPLENTE_COL)
         self.assertEqual(self.app._visual_column_order(), order)
         self.assertEqual(self.app._rows(), rows)
         self.assertEqual(tuple(self.app.cell_entries[1]), entries)
@@ -198,7 +203,7 @@ class CloudUiTests(unittest.TestCase):
             filters.assert_not_called()
         self.app.filter_vars[CODE_COL].set("")
         self.app._apply_filters()
-        self.app._add_row(["R$ 12,00", "999", "G", "", "", "00:00:12"])
+        self.app._add_row(["R$ 12,00", "999", "G", "98 busto", "", "", "00:00:12"])
         for position, column in enumerate(order, start=1):
             self.assertEqual(int(self.app.cell_frames[-1][column].grid_info()["column"]), position)
         self.assertEqual(self.store.saved, saves)
@@ -216,12 +221,14 @@ class CloudUiTests(unittest.TestCase):
         self.store.tamanho_pecas_disponivel = True
         with patch.object(self.app, "_focus_cell") as focus:
             self.app._move_focus_right(0, SIZE_COL)
+            self.app._move_focus_right(0, MEASURE_COL)
             self.app._move_focus_right(0, VALUE_COL)
             self.app._move_focus_right(0, CODE_COL)
             self.app._move_focus_right(0, SUPLENTE_COL)
             self.app._move_focus_left(1, SIZE_COL)
             self.assertEqual([call.args for call in focus.call_args_list],
-                             [(0, VALUE_COL), (0, CODE_COL), (0, CLIENT_COL), (1, SIZE_COL), (0, SUPLENTE_COL)])
+                             [(0, MEASURE_COL), (0, VALUE_COL), (0, CODE_COL), (0, CLIENT_COL),
+                              (1, SIZE_COL), (0, SUPLENTE_COL)])
         self.store.tamanho_pecas_disponivel = False
         with patch.object(self.app, "_focus_cell") as focus:
             self.app._move_focus_right(0, SUPLENTE_COL)
@@ -289,6 +296,8 @@ class CloudUiTests(unittest.TestCase):
         with patch.object(self.app, "_current_elapsed_seconds", return_value=23):
             self.app.cell_entries[0][SIZE_COL].insert(0, "P/M")
             self.app._on_key_release(edit, 0, SIZE_COL)
+            self.app.cell_entries[0][MEASURE_COL].insert(0, "112 busto")
+            self.app._on_key_release(edit, 0, MEASURE_COL)
             self.assertEqual(self.app.row_vars[0][TIME_COL].get(), "")
             self.app.row_vars[0][CODE_COL].set("014")
             self.app._on_key_release(edit, 0, CODE_COL)
@@ -302,7 +311,8 @@ class CloudUiTests(unittest.TestCase):
         self.assertEqual(state["formato_linhas"], 2)
         self.assertEqual(history["formato_linhas"], 2)
         self.assertEqual(state["rows"], history["rows"])
-        self.assertEqual(history["rows"][0]["tamanho"], "P/M")
+        self.assertEqual(history["rows"][0]["tamanho"], "P/M | 112 busto")
+        self.assertNotIn("medida", history["rows"][0])
         self.assertEqual(history["rows"][0]["tempo"], "00:00:23")
         self.assertEqual(history["rows"][0]["cliente"], ".")
         self.assertEqual(history["sold_count"], 0)
