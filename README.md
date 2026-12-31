@@ -58,7 +58,7 @@ O computador mantém somente os arquivos necessários para conexão e recuperaç
 
 Os antigos `live_atual.json`, `historico_lives.json`, `integracao_pendencias.json` e arquivos em `backups` não são apagados nem usados como base de gravação diária da nova versão. Guarde-os até conferir a migração completa. A fila criptografada só pode ser recuperada pelo mesmo usuário do Windows no mesmo computador; não use esse arquivo para transportar dados para outro PC.
 
-Os arquivos de uso diário continuam ignorados pelo Git. A pasta `backups-publicados/` guarda as cópias incluídas anteriormente a pedido do responsável, com inventário de integridade. Esses arquivos foram preservados no repositório e no histórico do Git, mas `export-ignore` os exclui do ZIP gerado pelo GitHub. Um `git clone` ainda recebe os backups versionados. O instalador nunca inclui backups, sessões ou filas no executável distribuído.
+Mantenha as cópias das lives em local privado, fora do repositório. O Git ignora as pastas `backups/` e `backups-publicados/`. Para testar ou demonstrar o aplicativo, use dados fictícios. O instalador não inclui backups, sessões nem filas de sincronização.
 
 ## Como usar durante a live
 

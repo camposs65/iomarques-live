@@ -41,9 +41,8 @@ instalacao.json
 !requirements-build.txt
 !assets/LEIA-ME-LOGO.txt
 
-# Copies of live data explicitly selected for publication.
-!/backups-publicados/**/
-!/backups-publicados/**/*.json
+# Keep local live-sale backups out of Git, including nested copies.
+backups-publicados/
 
 # OS/editor files
 .DS_Store
